@@ -1,0 +1,16 @@
+## Interface: 11508
+## Title: AH Sniper
+## Notes: Real-time AH deal detection for WoW Classic. Finds underpriced items, cross-faction smuggle opportunities, vendor flips, and budget-optimal buys. Standalone scanner built in — no Auctionator required.
+## Author: Boris
+## Version: 1.3.0
+## X-Category: Auction House
+## OptionalDeps: AHSniperData
+## SavedVariables: AHSniperDB
+
+Config.lua
+Scanner.lua
+Core.lua
+Algorithm.lua
+ItemDB.lua
+VendorDB.lua
+UI.lua

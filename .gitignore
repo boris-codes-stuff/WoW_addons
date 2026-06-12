@@ -1,0 +1,9 @@
+# User price history (SavedVariables — never commit, user-specific)
+AHSniperData.lua
+*.SavedVariables
+
+# macOS
+.DS_Store
+
+# Release zips
+*.zip
