@@ -140,18 +140,120 @@ function AHSniper:SavePriceSnapshot(currentDB, faction, realm)
     return count
 end
 
--- GetPriceDB returns the price DB for a realm.
--- Uses our own scanner DB; falls back to bundled seed data (AHSniperData) if empty.
-function AHSniper:GetPriceDB(realm)
-    realm = realm or self.realm
-    if AHSniperDB.priceDB and AHSniperDB.priceDB[realm] then
-        local db = AHSniperDB.priceDB[realm]
-        if next(db) ~= nil then return db end
+local function CopyTable(src)
+    local out = {}
+    if not src then return out end
+    for k, v in pairs(src) do
+        if type(v) == "table" then
+            out[k] = CopyTable(v)
+        else
+            out[k] = v
+        end
     end
-    -- Fall back to bundled seed data (AHSniperData companion addon)
-    if AHSniperData and AHSniperData[realm] then
+    return out
+end
+
+local function MergePriceItem(historyItem, currentItem)
+    local out = CopyTable(historyItem)
+    for k, v in pairs(currentItem or {}) do
+        if type(v) == "table" then
+            if type(out[k]) ~= "table" then out[k] = {} end
+            for tk, tv in pairs(v) do
+                out[k][tk] = tv
+            end
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
+function AHSniper:GetLocalPriceDB(realm)
+    realm = realm or self.realm
+    if not realm or not AHSniperDB or not AHSniperDB.priceDB then return nil end
+    local db = AHSniperDB.priceDB[realm]
+    if db and next(db) ~= nil then return db end
+    return nil
+end
+
+function AHSniper:GetSeedPriceDB(realm)
+    realm = realm or self.realm
+    if AHSniperData and realm and AHSniperData[realm] then
         return AHSniperData[realm]
     end
+    return nil
+end
+
+function AHSniper:GetPriceDBStats(realm)
+    local db = self:GetLocalPriceDB(realm)
+    local seedDB = self:GetSeedPriceDB(realm)
+    local stats = {
+        total = 0,
+        ready5 = 0,
+        ready3 = 0,
+        ready2 = 0,
+        thin1 = 0,
+        empty = 0,
+        latestDay = nil,
+        seedAvailable = seedDB ~= nil,
+        seedMatches = 0,
+    }
+
+    if not db then return stats end
+
+    for dbKey, item in pairs(db) do
+        stats.total = stats.total + 1
+        if seedDB and (seedDB[dbKey] or seedDB[tostring(dbKey)] or seedDB[tonumber(dbKey)]) then
+            stats.seedMatches = stats.seedMatches + 1
+        end
+
+        local days = 0
+        if type(item) == "table" and item.h then
+            for day in pairs(item.h) do
+                days = days + 1
+                local n = tonumber(day)
+                if n and (not stats.latestDay or n > stats.latestDay) then
+                    stats.latestDay = n
+                end
+            end
+        end
+
+        if days >= 5 then
+            stats.ready5 = stats.ready5 + 1
+        elseif days >= 3 then
+            stats.ready3 = stats.ready3 + 1
+        elseif days >= 2 then
+            stats.ready2 = stats.ready2 + 1
+        elseif days >= 1 then
+            stats.thin1 = stats.thin1 + 1
+        else
+            stats.empty = stats.empty + 1
+        end
+    end
+
+    return stats
+end
+
+-- GetPriceDB returns the price DB for a realm.
+-- Uses current scan data, overlaying it on bundled seed history when available.
+function AHSniper:GetPriceDB(realm)
+    realm = realm or self.realm
+    local currentDB = self:GetLocalPriceDB(realm)
+    local seedDB = self:GetSeedPriceDB(realm)
+
+    if currentDB then
+        if seedDB then
+            local merged = {}
+            for dbKey, item in pairs(currentDB) do
+                local historyItem = seedDB[dbKey] or seedDB[tostring(dbKey)] or seedDB[tonumber(dbKey)]
+                merged[dbKey] = MergePriceItem(historyItem, item)
+            end
+            return merged
+        end
+        return currentDB
+    end
+
+    if seedDB then return seedDB end
     return nil
 end
 
@@ -192,7 +294,12 @@ function AHSniper:OnScanComplete()
             AHSniper.UI:ShowToast("AH Sniper: " .. total .. " deals found!")
         end
     else
-        print("|cff00ff00AH Sniper|r: Scan complete. No deals matched filters.")
+        local stats = self:GetPriceDBStats(self.realm)
+        if stats.total > 0 and stats.seedMatches == 0 and stats.ready2 == 0 and stats.ready3 == 0 and stats.ready5 == 0 then
+            print(string.format("|cff00ff00AH Sniper|r: Stored |cffffd700%d|r item prices. Deals need price history from at least 2 different days.", stats.total))
+        else
+            print("|cff00ff00AH Sniper|r: Scan complete. No deals met the current profit/history thresholds.")
+        end
     end
 
     if self:GetSetting("enableAISync") then

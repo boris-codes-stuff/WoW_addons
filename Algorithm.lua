@@ -462,7 +462,7 @@ local function AnalyzeItem(dbKey, item, otherDB, faction, results, otherStaleDay
     if not item.m or item.m == 0 then return end
 
     local daysWithData = GetDaysWithData(item)
-    if daysWithData < 3 then return end
+    if daysWithData < 1 then return end
 
     local itemName = GetItemName(dbKey)
     -- Skip grey (quality 0) items — vendor trash, never worth AH trading
