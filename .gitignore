@@ -7,3 +7,6 @@ AHSniperData.lua
 
 # Release zips
 *.zip
+
+# Local contributor/agent notes
+AGENTS.md

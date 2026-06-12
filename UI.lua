@@ -130,6 +130,104 @@ local function GetDeals()
     return AHSniperDB and AHSniperDB.deals
 end
 
+local function GetScanStats(realm)
+    if AHSniper and AHSniper.GetPriceDBStats then
+        return AHSniper:GetPriceDBStats(realm)
+    end
+    return nil
+end
+
+local function GetNoDealText(label)
+    local stats = GetScanStats()
+    if stats and stats.total and stats.total > 0 then
+        local historyReady = (stats.ready2 or 0) + (stats.ready3 or 0) + (stats.ready5 or 0)
+        if historyReady == 0 and (stats.seedMatches or 0) == 0 then
+            return string.format(
+                "Scan data stored: %d items.\nDeal detection needs prices from at least 2 different days.",
+                stats.total
+            )
+        end
+        return string.format(
+            "No %s found yet.\nScan data stored: %d items.",
+            label or "deals",
+            stats.total
+        )
+    end
+    return "No scan data yet.\nOpen the Auction House and click Scan AH."
+end
+
+local function GetNoSmuggleText()
+    local myStats = GetScanStats(AHSniper and AHSniper.realm)
+    local otherStats = GetScanStats(AHSniper and AHSniper.otherRealm)
+    if myStats and myStats.total and myStats.total > 0 and
+       (not otherStats or not otherStats.total or otherStats.total == 0) then
+        return "Current faction scan data stored.\nRun a scan on the other faction for smuggle deals."
+    end
+    return GetNoDealText("smuggle opportunities")
+end
+
+local function GetLatestValue(history)
+    if type(history) ~= "table" then return nil end
+    local latestDay, latestValue
+    for day, value in pairs(history) do
+        local n = tonumber(day)
+        if n and (not latestDay or n > latestDay) then
+            latestDay = n
+            latestValue = value
+        end
+    end
+    return latestValue
+end
+
+local function CountHistoryDays(item)
+    local days = 0
+    if type(item) == "table" and item.h then
+        for _ in pairs(item.h) do days = days + 1 end
+    end
+    return days
+end
+
+local function BuildLatestScanRows()
+    local db = AHSniper and AHSniper.GetLocalPriceDB and AHSniper:GetLocalPriceDB()
+    local rows = {}
+    if not db then return rows end
+
+    for dbKey, item in pairs(db) do
+        if type(item) == "table" and item.m and item.m > 0 then
+            local id = GetItemIDFromKey(dbKey)
+            local quality
+            if id and AHSniperItemDB and AHSniperItemDB[id] then
+                quality = AHSniperItemDB[id].q
+            elseif id then
+                local _, _, q = GetItemInfo(id)
+                quality = q
+            end
+
+            if quality ~= 0 then
+                local dayCount = CountHistoryDays(item)
+                rows[#rows + 1] = {
+                    dbKey        = tostring(dbKey),
+                    currentPrice = item.m,
+                    avgPrice     = GetLatestValue(item.w) or item.m,
+                    avgWeekly    = GetLatestValue(item.w),
+                    avg30        = GetLatestValue(item.mo),
+                    quantity     = GetLatestValue(item.a),
+                    dealType     = "Latest",
+                    riskTier     = 5,
+                    riskLabel    = "History",
+                    scanCount    = dayCount,
+                    isScanOnly   = true,
+                }
+            end
+        end
+    end
+
+    table.sort(rows, function(a, b)
+        return (a.currentPrice or 0) > (b.currentPrice or 0)
+    end)
+    return rows
+end
+
 -- Risk display — uses riskTier/riskLabel from Algorithm when present,
 -- falls back to scanCount for smuggles (which don't get a tier from the flip logic).
 local RISK_COLORS = {
@@ -738,7 +836,7 @@ end
 local t1Empty = tab1Frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 t1Empty:SetPoint("CENTER", 0, 0)
 t1Empty:SetTextColor(0.35, 0.35, 0.45)
-t1Empty:SetText("No deals found.\nOpen the Auction House to trigger a scan.")
+t1Empty:SetText("No scan data yet.\nOpen the Auction House and click Scan AH.")
 t1Empty:Hide()
 
 t1Scroll:SetScript("OnVerticalScroll", function(self, offset)
@@ -1119,6 +1217,7 @@ function AHSniper.UI:UpdateResellList()
         local deals = GetDeals()
         local data = (deals and deals.resell) or {}
         currentData = {}
+        local scanOnlyMode = false
         for _, d in ipairs(data) do
             -- Filter grey (quality 0) items. Use live GetItemInfo quality when available
             -- so stale nil-quality entries from earlier scans are also caught.
@@ -1132,13 +1231,26 @@ function AHSniper.UI:UpdateResellList()
                 currentData[#currentData + 1] = d
             end
         end
-        SortResellData(currentData, sortField)
+
+        if #currentData > 0 then
+            SortResellData(currentData, sortField)
+        else
+            currentData = BuildLatestScanRows()
+            scanOnlyMode = #currentData > 0
+            if scanOnlyMode and sortField ~= "score" then
+                SortResellData(currentData, sortField)
+            end
+        end
 
         local n = #currentData
-        t1SummaryText:SetText(n > 0 and (n .. " deal" .. (n == 1 and "" or "s") .. " found  |  Enter a budget above to find best sweeps") or "")
+        if n > 0 and scanOnlyMode then
+            t1SummaryText:SetText(n .. " scanned item" .. (n == 1 and "" or "s") .. " shown  |  Deal history is still building")
+        else
+            t1SummaryText:SetText(n > 0 and (n .. " deal" .. (n == 1 and "" or "s") .. " found  |  Enter a budget above to find best sweeps") or "")
+        end
 
         if n == 0 then
-            t1Empty:SetText("No deals found.\nOpen the Auction House to trigger a scan.")
+            t1Empty:SetText(GetNoDealText("resell deals"))
             t1Empty:Show()
             for i = 1, T1_MAX_ROWS do t1Rows[i]:Hide() end
             FauxScrollFrame_Update(t1Scroll, 0, T1_MAX_ROWS, ROW_H)
@@ -1156,8 +1268,12 @@ function AHSniper.UI:UpdateResellList()
                 row.dbKey    = d.dbKey
                 row.dealData = d
 
-                local dr, dg, db = GetDotRGB(d.profit, d.scanCount)
-                row.dot:SetColorTexture(dr, dg, db)
+                if d.isScanOnly then
+                    row.dot:SetColorTexture(0.45, 0.45, 0.55)
+                else
+                    local dr, dg, db = GetDotRGB(d.profit, d.scanCount)
+                    row.dot:SetColorTexture(dr, dg, db)
+                end
 
                 local id = GetItemIDFromKey(d.dbKey)
                 if id then
@@ -1197,11 +1313,16 @@ function AHSniper.UI:UpdateResellList()
                     row.colFS[5]:SetText(GREY_CLR .. "—|r")
                 end
 
-                row.colFS[6]:SetText(GREEN_CLR .. "+" .. FormatMoneyPlain(d.profit) .. "|r")
+                if d.isScanOnly then
+                    row.colFS[6]:SetText(GREY_CLR .. "—|r")
+                    row.colFS[7]:SetText(GREY_CLR .. "—|r")
+                else
+                    row.colFS[6]:SetText(GREEN_CLR .. "+" .. FormatMoneyPlain(d.profit) .. "|r")
 
-                local roi = d.currentPrice and d.currentPrice > 0 and (d.profit / d.currentPrice) or 0
-                local roiColor = (roi >= 0.50 and "|cff3ddc3d") or (roi >= 0.20 and "|cffffd700") or "|cffdd3d3d"
-                row.colFS[7]:SetText(roiColor .. string.format("%.0f%%", roi * 100) .. "|r")
+                    local roi = d.currentPrice and d.currentPrice > 0 and (d.profit / d.currentPrice) or 0
+                    local roiColor = (roi >= 0.50 and "|cff3ddc3d") or (roi >= 0.20 and "|cffffd700") or "|cffdd3d3d"
+                    row.colFS[7]:SetText(roiColor .. string.format("%.0f%%", roi * 100) .. "|r")
+                end
 
                 row.colFS[8]:SetText(tostring(d.quantity or "-"))
                 row.colFS[8]:SetTextColor(1, 1, 1)
@@ -1221,9 +1342,14 @@ function AHSniper.UI:UpdateResellList()
                     row.colFS[10]:SetText(GREY_CLR .. "—|r")
                 end
 
-                local rlabel, rr, rg, rb = GetRiskDisplay(d)
-                row.colFS[11]:SetText(rlabel)
-                row.colFS[11]:SetTextColor(rr, rg, rb)
+                if d.isScanOnly then
+                    row.colFS[11]:SetText((d.scanCount or 0) .. "d data")
+                    row.colFS[11]:SetTextColor(0.55, 0.55, 0.65)
+                else
+                    local rlabel, rr, rg, rb = GetRiskDisplay(d)
+                    row.colFS[11]:SetText(rlabel)
+                    row.colFS[11]:SetTextColor(rr, rg, rb)
+                end
 
                 row:Show()
             else
@@ -1510,6 +1636,7 @@ function AHSniper.UI:UpdateSmuggleList()
 
     local n = #currentData
     if n == 0 then
+        t2Empty:SetText(GetNoSmuggleText())
         t2Empty:Show()
         for i = 1, NUM_ROWS do t2Rows[i]:Hide() end
         FauxScrollFrame_Update(t2Scroll, 0, NUM_ROWS, ROW_H)
@@ -1803,7 +1930,7 @@ end
 local t3Empty = tab3Frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 t3Empty:SetPoint("CENTER", 0, 0)
 t3Empty:SetTextColor(0.35, 0.35, 0.45)
-t3Empty:SetText("No vendor deals found.\nOpen the Auction House to trigger a scan.")
+t3Empty:SetText("No scan data yet.\nOpen the Auction House and click Scan AH.")
 t3Empty:Hide()
 
 t3Scroll:SetScript("OnVerticalScroll", function(self, offset)
@@ -1831,6 +1958,7 @@ function AHSniper.UI:UpdateVendorList()
 
     local n = #currentData
     if n == 0 then
+        t3Empty:SetText(GetNoDealText("vendor deals"))
         t3Empty:Show()
         for i = 1, NUM_ROWS do t3Rows[i]:Hide() end
         FauxScrollFrame_Update(t3Scroll, 0, NUM_ROWS, ROW_H)
@@ -3527,7 +3655,7 @@ function AHSniper.UI:PrintReport()
     end
 
     if not anyFound then
-        print("  No deals matched current filters.")
+        print("  No deals found yet.")
     end
 end
 
@@ -3575,31 +3703,24 @@ SlashCmdList["AHSNIPER"] = function(msg)
         end
 
         -- priceDB item counts with day-data breakdown
-        local db = realm and AHSniperDB.priceDB and AHSniperDB.priceDB[realm]
-        if db then
-            local total, has3, has12, has0 = 0, 0, 0, 0
-            for _, item in pairs(db) do
-                total = total + 1
-                if type(item) == "table" and item.h then
-                    local days = 0
-                    for _ in pairs(item.h) do days = days + 1 end
-                    if     days >= 3 then has3  = has3  + 1
-                    elseif days >= 1 then has12 = has12 + 1
-                    else              has0  = has0  + 1
-                    end
-                else
-                    has0 = has0 + 1
-                end
+        local stats = AHSniper.GetPriceDBStats and AHSniper:GetPriceDBStats(realm)
+        if stats and stats.total > 0 then
+            print(string.format("  priceDB:  %d items  |cff3ddc3d%d 5+d|r  |cff99e65f%d 3-4d|r  |cffffd700%d 2d|r  |cffaaaaaa%d 1d|r  |cffdd3d3d%d empty|r",
+                stats.total, stats.ready5 or 0, stats.ready3 or 0, stats.ready2 or 0, stats.thin1 or 0, stats.empty or 0))
+            if stats.seedAvailable then
+                print(string.format("  SeedData: %d scanned item match(es) have bundled history", stats.seedMatches or 0))
             end
-            print(string.format("  priceDB:  %d items  |cff3ddc3d%d ready (3+d)|r  |cffffd700%d thin (1-2d)|r  |cffdd3d3d%d empty|r",
-                total, has3, has12, has0))
-            if has3 == 0 then
-                print("  |cffdd3d3dNo items pass the 3-day filter — deals will be empty.|r")
-                print("  |cffaaaaaa  Scan more sessions or check that Auctionator migration ran.|r")
+            if ((stats.ready5 or 0) + (stats.ready3 or 0) + (stats.ready2 or 0)) == 0 and (stats.seedMatches or 0) == 0 then
+                print("  |cffdd3d3dOnly one scan day is stored, so deal tables can be empty.|r")
+                print("  |cffaaaaaa  Scan again on another day, or load AHSniperData history.|r")
             end
         else
-            print("  priceDB:  |cffdd3d3dno data for this realm/faction|r")
-            print("  |cffaaaaaa  Either scan hasn't run yet, or realm key mismatch.|r")
+            if stats and stats.seedAvailable then
+                print("  priceDB:  |cffffd700no local scan data; bundled seed history is available|r")
+            else
+                print("  priceDB:  |cffdd3d3dno data for this realm/faction|r")
+                print("  |cffaaaaaa  Either scan hasn't run yet, or realm key mismatch.|r")
+            end
         end
 
         -- Deals counts (faction-specific via GetDeals())
